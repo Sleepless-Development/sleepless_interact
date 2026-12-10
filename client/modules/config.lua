@@ -65,12 +65,43 @@ config.themeColors = {
 -- Accent color used for every theme. Nil uses the theme color.
 config.themeColor = nil
 
+-- Shared accent replaces the theme accent. themeColor still wins.
+config.syncAccent = false
+
+local invalidAccent = {}
+
+local function readAccent(name)
+	local value = GetConvar(name, ''):match('^%s*(.-)%s*$')
+	if value == '' then return end
+
+	local hex = value:gsub('^#', '')
+	if #hex == 6 and hex:match('^%x+$') then
+		return {
+			tonumber(hex:sub(1, 2), 16),
+			tonumber(hex:sub(3, 4), 16),
+			tonumber(hex:sub(5, 6), 16),
+			255,
+		}
+	end
+
+	if invalidAccent[name] ~= value then
+		invalidAccent[name] = value
+		lib.print.error(('%s must be a six-digit hex color; ignoring invalid value.'):format(name))
+	end
+end
+
+local function sharedAccent()
+	if not config.syncAccent then return end
+	local resource = GetCurrentResourceName()
+	return readAccent(('%s:ui:primary'):format(resource)) or readAccent('sleepless:ui:primary')
+end
+
 function config.getThemeColor()
 	if config.themeColor then
 		return config.themeColor
 	end
 	local colors = config.themeColors
-	return (colors and colors[config.theme]) or { 49, 164, 252, 255 }
+	return sharedAccent() or (colors and colors[config.theme]) or { 49, 164, 252, 255 }
 end
 
 -- Show one Interact row until the menu is opened.

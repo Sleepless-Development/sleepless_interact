@@ -623,7 +623,7 @@ end
 
 
 local function shouldHideInteract()
-    if IsNuiFocused() or LocalPlayer.state.hideInteract or (lib and lib.progressActive()) or hidePerKeybind or LocalPlayer.state.invOpen then
+    if IsNuiFocused() or store.hideInteract or (lib and lib.progressActive()) or hidePerKeybind or LocalPlayer.state.invOpen then
         return true
     end
     return false

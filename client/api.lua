@@ -179,7 +179,7 @@ end
 ---@param state boolean True to disable interaction, false to enable.
 function interact.disableInteract(state)
     if type(state) == "boolean" then
-        LocalPlayer.state.hideInteract = state
+        store.hideInteract = state
     end
     store.nearby = {}
     store.current = {}

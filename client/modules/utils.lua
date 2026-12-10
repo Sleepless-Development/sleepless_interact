@@ -279,6 +279,8 @@ SetTimeout(0, function()
     local inventoryResource
     if GetResourceState('wasabi_inventory'):find('start') then
         inventoryResource = 'wasabi_inventory'
+    elseif GetResourceState('sleepless_inventory'):find('start') then
+        inventoryResource = 'sleepless_inventory'
     elseif GetResourceState('ox_inventory'):find('start') then
         inventoryResource = 'ox_inventory'
     end
