@@ -45,7 +45,7 @@ end
 local function onSelectDoor(data, door)
     local entity = data.entity
 
-    if NetworkGetEntityOwner(entity) == cache.playerId then
+    if not NetworkGetEntityIsNetworked(entity) or NetworkGetEntityOwner(entity) == cache.playerId then
         return toggleDoor(entity, door)
     end
 
@@ -53,7 +53,12 @@ local function onSelectDoor(data, door)
 end
 
 RegisterNetEvent('ox_target:toggleEntityDoor', function(netId, door)
+    if GetInvokingResource() then return end
+    if type(netId) ~= 'number' or type(door) ~= 'number' then return end
+
     local entity = NetToVeh(netId)
+    if entity == 0 or not DoesEntityExist(entity) then return end
+
     toggleDoor(entity, door)
 end)
 
