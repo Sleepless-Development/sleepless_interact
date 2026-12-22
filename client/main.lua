@@ -199,6 +199,45 @@ local function validOptionsChanged(a, b)
     return aCount ~= bCount
 end
 
+---@param option InteractOption
+---@return boolean
+local function optionRequiresLookAt(option)
+    if option.requireLookAt ~= nil then
+        return option.requireLookAt == true
+    end
+
+    return config.requireLookAt ~= false
+end
+
+---@param validOpts table<string, InteractOption[]>|nil
+---@return table<string, InteractOption[]>|nil
+local function filterProximityOptions(validOpts)
+    if not validOpts then return nil end
+
+    local filtered = {}
+    local total = 0
+
+    for category, opts in pairs(validOpts) do
+        local kept = {}
+
+        for i = 1, #opts do
+            local option = opts[i]
+            if not optionRequiresLookAt(option) then
+                kept[#kept + 1] = option
+                total = total + 1
+            end
+        end
+
+        if #kept > 0 then
+            filtered[category] = kept
+        end
+    end
+
+    if total == 0 then return nil end
+
+    return filtered
+end
+
 ---@param globalType string
 ---@param hasUntyped boolean
 ---@param hasNetEntities boolean
@@ -644,11 +683,11 @@ local function easeOutCubic(t)
     return 1.0 - u * u * u
 end
 
-local function drawSpriteAtCoords(coords, dict, txt, width, height, rot, r, g, b, a, resX, resY)
+local function drawSpriteAtCoords(coords, dict, txt, width, height, rot, r, g, b, a, resX, resY, anchorX, anchorY)
     local ok, sx, sy = GetScreenCoordFromWorldCoord(coords.x, coords.y, coords.z)
     if not ok then return end
-    sx = sx + width * (0.5 - (dui.anchorX or 0.5))
-    sy = sy + height * (0.5 - (dui.anchorY or 0.5))
+    sx = sx + width * (0.5 - (anchorX or 0.5))
+    sy = sy + height * (0.5 - (anchorY or 0.5))
     DrawSprite(
         dict,
         txt,
@@ -661,6 +700,25 @@ local function drawSpriteAtCoords(coords, dict, txt, width, height, rot, r, g, b
         g,
         b,
         a
+    )
+end
+
+local function drawPromptAtCoords(coords, width, height, resX, resY)
+    drawSpriteAtCoords(
+        coords,
+        dui.instance.dictName,
+        dui.instance.txtName,
+        width,
+        height,
+        0.0,
+        255,
+        255,
+        255,
+        255,
+        resX,
+        resY,
+        dui.anchorX,
+        dui.anchorY
     )
 end
 
@@ -768,7 +826,7 @@ local function drawLoop()
         lib.requestStreamedTextureDict(centerDot.dict)
     end
 
-    local lastClosestItem, lastValidCount, lastValidOptions = nil, 0, nil
+    local lastClosestItem, lastValidOptions = nil, nil
     local nearbyData = {}
     local playerCoords
     local aspectRatio = GetAspectRatio(true)
@@ -826,17 +884,9 @@ local function drawLoop()
                             coords, item.globalType)
                     end
 
-                    local id = item.bone or item.offset or item.entity or item.coordId
-                    local shouldUpdate = false
-
-                    if id == lastClosestItem and lastValidOptions then
-                        shouldUpdate = validOptionsChanged(validOpts, lastValidOptions)
-                    end
-
                     nearbyData[i] = {
                         item = item,
                         coords = coords,
-                        shouldUpdate = shouldUpdate,
                         hideCompletely = hideCompletely,
                         distance = distanceSq,
                         validOpts = validOpts,
@@ -851,7 +901,6 @@ local function drawLoop()
         end
     end)
 
-    local requireLookAt = config.requireLookAt ~= false
     local lookRadius = config.lookRadius or 0.08
     local lookRadiusSq = lookRadius * lookRadius
 
@@ -887,6 +936,11 @@ local function drawLoop()
             )
         end
 
+        local frameItems = {}
+        local frameCount = 0
+        local aimedData, aimedCoords
+        local nearData, nearOpts, nearCoords
+
         for i = 1, #store.nearby do
             local data = nearbyData[i]
 
@@ -894,98 +948,128 @@ local function drawLoop()
                 local item = data.item
                 local coords = (item.entity and not movingEntity[item.entity] and data.coords) or
                     utils.getDrawCoordsForInteract(item)
-
                 local screenDistSq = utils.getScreenDistanceSquared(coords, aspectRatio)
-                if data.validOpts and data.validCount > 0 then
+
+                frameCount = frameCount + 1
+                frameItems[frameCount] = {
+                    data = data,
+                    item = item,
+                    coords = coords,
+                    screenDistSq = screenDistSq,
+                }
+
+                if data.validOpts and data.validCount > 0 and screenDistSq < math.huge then
                     inRange = true
-                end
-                if not foundValid and data.validOpts and data.validCount > 0 and (not requireLookAt or screenDistSq <= lookRadiusSq) then
-                    foundValid = true
-
-                    local newClosestId = item.bone or item.offset or item.entity or item.coordId
-                    if data.shouldUpdate or lastClosestItem ~= newClosestId or lastValidCount ~= data.validCount then
-                        local newOptions = {}
-
-                        local resetIndex = lastClosestItem ~= newClosestId
-
-                        dui.sendMessage('setOptions', { options = data.validOpts, resetIndex = resetIndex })
-
-                        if data.validOpts then
-                            for _, opts in pairs(data.validOpts) do
-                                for j = 1, #opts do
-                                    local opt = opts[j]
-                                    newOptions[opt] = true
-                                    if not activeOptions[opt] then
-                                        activeOptions[opt] = true
-                                        local resp = (opt.onActive or opt.whileActive) and utils.getResponse(opt)
-
-                                        if opt.onActive then
-                                            pcall(opt.onActive, resp)
-                                        end
-
-                                        if opt.whileActive then
-                                            CreateThread(function()
-                                                while activeOptions[opt] do
-                                                    pcall(opt.whileActive, resp)
-                                                    Wait(0)
-                                                end
-                                            end)
-                                        end
-                                    end
-                                end
-                            end
+                    if screenDistSq <= lookRadiusSq then
+                        if not aimedData then
+                            aimedData = data
+                            aimedCoords = coords
                         end
+                    elseif not aimedData and not nearData then
+                        local opts = filterProximityOptions(data.validOpts)
+                        if opts then
+                            nearData = data
+                            nearOpts = opts
+                            nearCoords = coords
+                        end
+                    end
+                end
+            end
+        end
 
-                        if lastValidOptions then
-                            for _, opts in pairs(lastValidOptions) do
-                                for j = 1, #opts do
-                                    local opt = opts[j]
+        local promptData = aimedData or nearData
+        local promptOpts = aimedData and aimedData.validOpts or nearOpts
+        local promptCoords = aimedData and aimedCoords or nearCoords
 
-                                    if opt.onInactive and not newOptions[opt] and activeOptions[opt] then
-                                        pcall(opt.onInactive, utils.getResponse(opt))
-                                        activeOptions[opt] = nil
+        if promptData and promptOpts then
+            foundValid = true
+            local item = promptData.item
+            local newClosestId = item.bone or item.offset or item.entity or item.coordId
+
+            if lastClosestItem ~= newClosestId or validOptionsChanged(promptOpts, lastValidOptions) then
+                local newOptions = {}
+                local resetIndex = lastClosestItem ~= newClosestId
+
+                dui.sendMessage('setOptions', { options = promptOpts, resetIndex = resetIndex })
+
+                for _, opts in pairs(promptOpts) do
+                    for j = 1, #opts do
+                        local opt = opts[j]
+                        newOptions[opt] = true
+                        if not activeOptions[opt] then
+                            activeOptions[opt] = true
+                            local resp = (opt.onActive or opt.whileActive) and utils.getResponse(opt)
+
+                            if opt.onActive then
+                                pcall(opt.onActive, resp)
+                            end
+
+                            if opt.whileActive then
+                                CreateThread(function()
+                                    while activeOptions[opt] do
+                                        pcall(opt.whileActive, resp)
+                                        Wait(0)
                                     end
-                                end
+                                end)
                             end
                         end
                     end
-
-                    lastClosestItem = newClosestId
-                    lastValidCount = data.validCount
-                    lastValidOptions = data.validOpts
-
-                    store.current = {
-                        options = data.validOpts,
-                        entity = item.entity,
-                        distance = data.distance,
-                        coords = coords,
-                        index = 1,
-                    }
-
-                    lastDrawCoords = coords
-                    setPromptVisible(true)
-                    local duiScale = config.duiScale or 0.12
-                    local drawH = duiScale
-                    local drawW = duiScale * ((dui.width or 1) / (dui.height or 1)) * (screenH / screenW)
-                    drawSpriteAtCoords(coords, dui.instance.dictName, dui.instance.txtName, drawW, drawH, 0.0, 255, 255,
-                        255, 255, screenW, screenH)
-                elseif indicator.active and indicatorsDrawn < maxIndicators and data.distance < maxDistSq and screenDistSq < math.huge then
-                    indicatorsDrawn = indicatorsDrawn + 1
-                    local distT = maxDist > 0 and math.min(math.sqrt(data.distance) / maxDist, 1.0) or 0.0
-                    local scale = indicatorNear + (indicatorFar - indicatorNear) * distT
-                    local id = item.bone or item.offset or item.entity or item.coordId
-                    seenIndicators[id] = true
-                    local st = indicatorFade[id]
-                    if not st then
-                        st = { from = 0.0, to = 1.0, start = now, coords = coords, scale = scale }
-                        indicatorFade[id] = st
-                    else
-                        setIndicatorTarget(st, now, 1.0)
-                        st.coords = coords
-                        st.scale = scale
-                    end
-                    drawIndicator(st)
                 end
+
+                if lastValidOptions then
+                    for _, opts in pairs(lastValidOptions) do
+                        for j = 1, #opts do
+                            local opt = opts[j]
+
+                            if opt.onInactive and not newOptions[opt] and activeOptions[opt] then
+                                pcall(opt.onInactive, utils.getResponse(opt))
+                                activeOptions[opt] = nil
+                            end
+                        end
+                    end
+                end
+            end
+
+            lastClosestItem = newClosestId
+            lastValidOptions = promptOpts
+
+            store.current = {
+                options = promptOpts,
+                entity = item.entity,
+                distance = promptData.distance,
+                coords = promptCoords,
+                index = 1,
+            }
+
+            lastDrawCoords = promptCoords
+            setPromptVisible(true)
+            local duiScale = config.duiScale or 0.12
+            local drawH = duiScale
+            local drawW = duiScale * ((dui.width or 1) / (dui.height or 1)) * (screenH / screenW)
+            drawPromptAtCoords(promptCoords, drawW, drawH, screenW, screenH)
+        end
+
+        for i = 1, frameCount do
+            local entry = frameItems[i]
+            local data = entry.data
+
+            if data ~= promptData and indicator.active and indicatorsDrawn < maxIndicators and data.distance < maxDistSq and entry.screenDistSq < math.huge then
+                indicatorsDrawn = indicatorsDrawn + 1
+                local distT = maxDist > 0 and math.min(math.sqrt(data.distance) / maxDist, 1.0) or 0.0
+                local scale = indicatorNear + (indicatorFar - indicatorNear) * distT
+                local item = entry.item
+                local id = item.bone or item.offset or item.entity or item.coordId
+                seenIndicators[id] = true
+                local st = indicatorFade[id]
+                if not st then
+                    st = { from = 0.0, to = 1.0, start = now, coords = entry.coords, scale = scale }
+                    indicatorFade[id] = st
+                else
+                    setIndicatorTarget(st, now, 1.0)
+                    st.coords = entry.coords
+                    st.scale = scale
+                end
+                drawIndicator(st)
             end
         end
 
@@ -1020,8 +1104,7 @@ local function drawLoop()
                 local duiScale = config.duiScale or 0.12
                 local drawH = duiScale
                 local drawW = duiScale * ((dui.width or 1) / (dui.height or 1)) * (screenH / screenW)
-                drawSpriteAtCoords(lastDrawCoords, dui.instance.dictName, dui.instance.txtName, drawW, drawH, 0.0, 255,
-                    255, 255, 255, screenW, screenH)
+                drawPromptAtCoords(lastDrawCoords, drawW, drawH, screenW, screenH)
             end
 
             if next(store.current) then
@@ -1104,6 +1187,15 @@ RegisterNUICallback('select', function(data, cb)
     if store.current.options and currentTime > (store.cooldownEndTime or 0) then
         local option = store.current.options?[data[1]]?[data[2]]
         if option and los.hasClear({ entity = store.current.entity, coordId = store.current.coordsId }, store.current.coords) then
+            if optionRequiresLookAt(option) then
+                local coords = store.current.coords
+                local lookRadius = config.lookRadius or 0.08
+                if not coords or utils.getScreenDistanceSquared(coords) > lookRadius * lookRadius then
+                    cb(1)
+                    return
+                end
+            end
+
             if option.canInteract then
                 local success, resp = pcall(option.canInteract, store.current.entity, store.current.distance,
                     store.current.coords, option.name)
